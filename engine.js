@@ -31,7 +31,9 @@
     return n;
   }
 
-  /* Сборка одного пункта. mode wear: «Имя – a, b, c (Фото N). Предложения.»; mode state: «Имя состояние, …». */
+  /* Сборка одного пункта. mode wear: «Имя – a, b, c (Фото N). Предложения.»; mode state: «Имя состояние, …».
+     Если своего описания нет (выбраны только отдельные предложения), «(Фото N)» ставится
+     после описания, а не сразу после названия. */
   function compose(name, nd, flags, refs, mode, extraInline) {
     nd = nd || {};
     const lead = [], dmg = [], sent = [];
@@ -48,10 +50,16 @@
     if (custom && /^[a-zа-яё0-9(]/.test(custom)) { inline.push(custom.replace(/\.$/, '')); custom = ''; }
     let head = name;
     if (inline.length) head += (mode === 'state' ? ' ' : ' – ') + inline.join(', ');
+    const body = [];
+    for (const t of sent) body.push(endDot(t));
+    if (custom) body.push(endDot(custom));
+    if (refs && !inline.length && body.length) {
+      const tail = endDot(head) + ' ' + body.join(' ');
+      return { text: tail.replace(/\.$/, '') + ` (${refs}).`, empty: false };
+    }
     if (refs) head += ` (${refs})`;
     let out = endDot(head);
-    for (const t of sent) out += ' ' + endDot(t);
-    if (custom) out += ' ' + endDot(custom);
+    for (const t of body) out += ' ' + t;
     return { text: out, empty: !inline.length && !sent.length && !custom };
   }
 
@@ -107,7 +115,7 @@
       if (node.id === 'accessories') {
         for (const a of accessoryList(s)) {
           const nd = N['acc:' + a];
-          push(compose(a, nd, LIB.accessoryFlags, refs(nd && nd.photos), 'wear'), a);
+          push(compose(a, nd, accFlags(a), refs(nd && nd.photos), 'wear'), a);
         }
         continue;
       }
@@ -189,19 +197,79 @@
     return [...d.accessories.filter(a => on[a]), ...(s.customAcc || []).map(trim).filter(Boolean)];
   }
 
+  /* Стандартные формулировки аксессуара: свои (LIB.accessoryOwn) + общие. */
+  function accFlags(name) {
+    return ((LIB.accessoryOwn && LIB.accessoryOwn[name]) || []).concat(LIB.accessoryFlags || []);
+  }
+
+  /* Работы, которые подставляются по отмеченным повреждениям (инженер может снять галочку).
+     Связки задаются в library.js: works / worksBattery / worksLens у фраз и stateWorks у состояний. */
+  function linkedWorks(s) {
+    const out = new Set();
+    const add = t => { if (t) out.add(t); };
+    const N = s.nodes || {};
+    const scan = (flags, sel, dyn) => {
+      const on = (sel && sel.flags) || {};
+      for (const f of flags || []) {
+        if (!on[f.t]) continue;
+        if (f.works) f.works.forEach(add);
+        if (dyn) dyn(f);
+      }
+    };
+    for (const node of LIB.nodes) {
+      if (node.id === 'batteries') {
+        (s.batteries || []).forEach((b, i) => scan(LIB.batteryFlags, N['bat' + i], f => {
+          if (f.worksBattery) add(`Замена ${[trim(b.part), trim(b.serial)].filter(Boolean).join(' ')}.`);
+        }));
+        continue;
+      }
+      if (node.id === 'charger') { if (s.charger && s.charger.on) scan(LIB.chargerFlags, N.charger); continue; }
+      if (node.id === 'accessories') { for (const a of accessoryList(s)) scan(accFlags(a), N['acc:' + a]); continue; }
+      if (node.kit && !(s.kit && s.kit[node.id])) continue;
+      const nd = N[node.id] || {};
+      scan(node.flags, nd);
+      if (nd.state && node.stateWorks && node.stateWorks[nd.state]) node.stateWorks[nd.state].forEach(add);
+    }
+    for (const l of s.lenses || []) {
+      if (l.kind === 'ver') continue;
+      const flags = l.kind === 'case' ? LIB.caseFlags : LIB.lensFlags;
+      const c = lensCatalog(s).find(x => x.part === l.part) || {};
+      scan(flags, l, f => {
+        if (f.worksLens) add(c.guard ? `Замена ${l.part} защитного наконечника (Head guard).` : `Замена ${lensName(s, l)}.`);
+      });
+    }
+    return out;
+  }
+
   /* Все работы, которые можно отметить: библиотека + по объективам, VER2600E и аккумуляторам. */
   function workOptions(s) {
     const hasLenses = (s.lenses || []).some(l => !l.kind || l.kind === 'lens');
-    const out = LIB.works.map(w => ({ t: w.t, def: !!w.always || (!!w.ifLenses && hasLenses), hidden: w.ifLenses && !hasLenses }));
+    const auto = linkedWorks(s);
+    const art = s.art || {};
+    const t0 = (art.tests || [])[0] || {};
+    const ns = +art.ns || 150, nl = +art.nl || 130;
+    if ((t0.straight || []).some(v => angleRed(v, ns)) || (t0.loop || []).some(v => angleRed(v, nl))) {
+      auto.add('Механическая и программная настройка углов артикуляции дистальной части зонда.');
+    }
+    const out = LIB.works.map(w => ({
+      t: w.t,
+      def: !!w.always || (!!w.ifLenses && hasLenses) || auto.has(w.t),
+      byDamage: auto.has(w.t) && !w.always,
+      hidden: w.ifLenses && !hasLenses
+    }));
     for (const l of s.lenses || []) {
       if (l.kind === 'ver') out.push({ t: `VER2600E_${trim(l.sn)} (проверочный блок) – поверка блока.`, def: false });
       else if (!l.kind || l.kind === 'lens') {
         const c = lensCatalog(s).find(x => x.part === l.part) || {};
-        out.push({ t: c.guard ? `Замена ${l.part} защитного наконечника (Head guard).` : `Замена ${lensName(s, l)}.`, def: false });
+        const t = c.guard ? `Замена ${l.part} защитного наконечника (Head guard).` : `Замена ${lensName(s, l)}.`;
+        out.push({ t, def: auto.has(t), byDamage: auto.has(t) });
         if (c.measure && c.measure !== 'Теневое') out.push({ t: `${lensName(s, l)} – калибровка.`, def: false });
       }
     }
-    (s.batteries || []).forEach(b => out.push({ t: `Замена ${[trim(b.part), trim(b.serial)].filter(Boolean).join(' ')}.`, def: false }));
+    (s.batteries || []).forEach(b => {
+      const t = `Замена ${[trim(b.part), trim(b.serial)].filter(Boolean).join(' ')}.`;
+      out.push({ t, def: auto.has(t), byDamage: auto.has(t) });
+    });
     return out.filter(w => !w.hidden);
   }
   function workChecked(s, w) { const o = s.worksOn || {}; return w.t in o ? !!o[w.t] : w.def; }
@@ -289,6 +357,38 @@
   const parse = str => new DOMParser().parseFromString(str, 'application/xml');
   const ser = doc => '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n' + new XMLSerializer().serializeToString(doc).replace(/^<\?xml[^>]*>\s*/, '');
 
+  /* Таблица 1 одна на всю шапку: в ней и комплект, и пункты, и таблица углов.
+     Пока Word сам подгоняет ширины (autofit), длинный текст комплекта растягивает
+     и таблицу углов. Замораживаем сетку из 9 колонок строк-прототипов (сумма = 10480 твипов). */
+  const T1_GRID = [483, 2748, 731, 655, 1397, 105, 1283, 1446, 1632];
+
+  function fixTableGrid(tbl, grid) {
+    const doc = tbl.ownerDocument;
+    const pr = kid(tbl, 'tblPr');
+    if (pr) {
+      let w = kid(pr, 'tblW');
+      if (!w) { w = doc.createElementNS(W, 'w:tblW'); pr.appendChild(w); }
+      w.setAttributeNS(W, 'w:w', String(grid.reduce((a, b) => a + b, 0)));
+      w.setAttributeNS(W, 'w:type', 'dxa');
+      let lay = kid(pr, 'tblLayout');
+      if (!lay) {
+        lay = doc.createElementNS(W, 'w:tblLayout');
+        const after = kid(pr, 'tblCellMar') || kid(pr, 'tblLook');
+        if (after) pr.insertBefore(lay, after); else pr.appendChild(lay);
+      }
+      lay.setAttributeNS(W, 'w:type', 'fixed');
+    }
+    const old = kid(tbl, 'tblGrid');
+    if (old) tbl.removeChild(old);
+    const g = doc.createElementNS(W, 'w:tblGrid');
+    for (const x of grid) {
+      const c = doc.createElementNS(W, 'w:gridCol');
+      c.setAttributeNS(W, 'w:w', String(x));
+      g.appendChild(c);
+    }
+    tbl.insertBefore(g, kid(tbl, 'tr'));
+  }
+
   /* images: [{n, data: ArrayBuffer (jpeg), w, h, size: 'L'|'S'}] в порядке номеров */
   async function makeDocx(rep, images) {
     const zip = await JSZip.loadAsync(window.TEMPLATE_B64, { base64: true });
@@ -296,6 +396,7 @@
     const body = doc.getElementsByTagNameNS(W, 'body')[0];
     const [t1, t2, t3] = kids(body, 'tbl');
     const r1 = kids(t1, 'tr'), r2 = kids(t2, 'tr'), r3 = kids(t3, 'tr');
+    fixTableGrid(t1, T1_GRID);
 
     const after1 = [];
     for (let el = t1.nextElementSibling; el && el.localName === 'p'; el = el.nextElementSibling) after1.push(el);
@@ -418,5 +519,5 @@
     return zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', compression: 'DEFLATE' });
   }
 
-  window.ENGINE = { compose, buildReport, makeDocx, workOptions, workChecked, accessoryList, lensName, lensCatalog, dev, angleRed, TEST_TITLES };
+  window.ENGINE = { compose, buildReport, makeDocx, workOptions, workChecked, accessoryList, accFlags, lensName, lensCatalog, dev, angleRed, TEST_TITLES };
 })();

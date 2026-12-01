@@ -107,7 +107,7 @@
     for (const node of LIB.nodes) {
       if (node.id === 'batteries') { (S.batteries || []).forEach((b, i) => out.push({ key: 'bat' + i, name: ['Аккумулятор', b.part, b.serial].filter(Boolean).join(' '), mode: 'wear', flags: LIB.batteryFlags })); continue; }
       if (node.id === 'charger') { if (S.charger.on) out.push({ key: 'charger', name: ['Зарядное устройство', S.charger.part].filter(Boolean).join(' '), mode: 'wear', flags: LIB.chargerFlags }); continue; }
-      if (node.id === 'accessories') { for (const a of E.accessoryList(S)) out.push({ key: 'acc:' + a, name: a, mode: 'wear', flags: LIB.accessoryFlags }); continue; }
+      if (node.id === 'accessories') { for (const a of E.accessoryList(S)) out.push({ key: 'acc:' + a, name: a, mode: 'wear', flags: E.accFlags(a) }); continue; }
       if (node.kit && !S.kit[node.id]) continue;
       out.push({ key: node.id, name: node.name, mode: node.mode, flags: node.flags, states: node.states, optional: node.optional });
     }
@@ -161,7 +161,7 @@
   function tabKit() {
     const d = E.dev(S);
     let h = `<section class="panel"><h2>Комплектация</h2>
-      <p class="hint">Фото комплектации всегда идёт первым. Отмечайте только то, что прислали: неотмеченного в отчёте не будет.</p>
+      <p class="hint">Фото комплектации всегда идёт первым. Отмечайте только то, что прислали: неотмеченного в отчёте не будет. Миниатюру можно открыть на весь экран — нажмите на неё.</p>
       ${photos('kitPhotos', 'Фото комплектации')}
       <h3 class="sub">Что пришло</h3>
       <div class="checks">
@@ -188,7 +188,7 @@
 
   function tabInspect() {
     const cards = cardList();
-    let h = `<section class="panel"><h2>Осмотр</h2><p class="hint">Пункты идут в том же порядке, что в отчёте. Под каждым видно, какой текст получится.</p>${cards.map(card).join('')}`;
+    let h = `<section class="panel"><h2>Осмотр</h2><p class="hint">Пункты идут в том же порядке, что в отчёте. Под каждым видно, какой текст получится. Нажмите на миниатюру, чтобы открыть фото и увеличить.</p>${cards.map(card).join('')}`;
     h += `<h3 class="sub">Свои пункты</h3><p class="hint">Для редкого: например «Заявленная проблема с потерей связи с зондом не была выявлена». Встанут после аксессуаров.</p>`;
     (S.extraItems || []).forEach((x, i) => {
       h += `<article class="card"><label class="fld" for="${idOf('extraItems.' + i + '.text')}"><span>Текст пункта</span><textarea id="${idOf('extraItems.' + i + '.text')}" data-bind="extraItems.${i}.text" rows="2">${esc(x.text)}</textarea></label>
@@ -222,7 +222,7 @@
   function tabLenses() {
     const cat = E.lensCatalog(S);
     let h = `<section class="panel"><h2>Объективы 6.1 мм</h2>
-      <p class="hint">Каталог: ${esc(E.dev(S).name)}. Фото объективов попадут в конец отчёта.</p>
+      <p class="hint">Каталог: ${esc(E.dev(S).name)}. Фото объективов попадут в конец отчёта. Нажмите на миниатюру, чтобы открыть фото и увеличить.</p>
       <div class="addlens"><label class="fld" for="f-lens-pick"><span>Добавить объектив</span>
       <select id="f-lens-pick"><option value="">— выбрать —</option>${cat.map(c => `<option value="${esc(c.part)}">${esc(c.part)} · ${esc(LIB.colorsRu[c.color] || '')} / ${esc(c.type)}${c.measure ? ' / ' + esc(c.measure) : ''}</option>`).join('')}</select></label>
       <div class="row"><button type="button" class="btn ghost" data-act="addver">＋ VER2600E</button>
@@ -252,10 +252,10 @@
 
   function tabWorks() {
     const opts = E.workOptions(S);
-    let h = `<section class="panel"><h2>Заключение</h2><p class="hint">Порядок фиксированный, как в эталоне. Связки «повреждение → работы» добавим, когда утвердите список.</p><div class="checks works">`;
+    let h = `<section class="panel"><h2>Заключение</h2><p class="hint">Порядок фиксированный, как в эталоне. Работы, подставленные по отмеченным повреждениям, помечены — галочку можно снять.</p><div class="checks works">`;
     opts.forEach((w, i) => {
       const on = E.workChecked(S, w);
-      h += `<label class="check" for="f-work-${i}"><input type="checkbox" id="f-work-${i}" data-work="${esc(w.t)}" ${on ? 'checked' : ''}><span>${esc(w.t)}</span></label>`;
+      h += `<label class="check" for="f-work-${i}"><input type="checkbox" id="f-work-${i}" data-work="${esc(w.t)}" ${on ? 'checked' : ''}><span>${esc(w.t)}${w.byDamage ? '<i class="auto">по повреждению</i>' : ''}</span></label>`;
     });
     h += `</div><h3 class="sub">Свои работы</h3>`;
     (S.customWorks || []).forEach((w, i) => { h += `<div class="inline">${input(`customWorks.${i}`, 'Работа')}<button type="button" class="link" data-act="delwork" data-i="${i}">Убрать</button></div>`; });
@@ -302,6 +302,56 @@
     if (!thumbURLs.has(id)) { const b = await getPhoto(id); if (!b) return; thumbURLs.set(id, URL.createObjectURL(b)); }
     img.src = thumbURLs.get(id);
   }
+
+  /* ------------------------------------------------ просмотр фото на весь экран */
+  const viewerURLs = new Map();
+  function viewer() {
+    let v = $('#viewer');
+    if (v) return v;
+    v = document.createElement('div');
+    v.id = 'viewer'; v.className = 'viewer'; v.hidden = true;
+    v.innerHTML = '<button type="button" class="vclose" aria-label="Закрыть">✕</button><div class="vscroll"><img alt="Фото"></div>';
+    document.body.appendChild(v);
+    v.addEventListener('click', e => {
+      if (e.target.closest('.vclose')) { closeViewer(); return; }
+      const img = e.target.closest('img');
+      if (img) img.classList.toggle('z'); else closeViewer();
+    });
+    return v;
+  }
+  /* Фото с учётом поворота — поворот делаем в пикселях, чтобы картинка не обрезалась. */
+  async function viewerURL(id) {
+    const m = S.photoMeta[id] || {};
+    const rot = ((m.rot || 0) % 360 + 360) % 360;
+    const key = id + ':' + rot;
+    if (viewerURLs.has(key)) return viewerURLs.get(key);
+    const blob = await getPhoto(id); if (!blob) return '';
+    const im = await loadImg(blob);
+    const sw = rot % 180 ? im.naturalHeight : im.naturalWidth, sh = rot % 180 ? im.naturalWidth : im.naturalHeight;
+    const c = document.createElement('canvas'); c.width = sw; c.height = sh;
+    const g = c.getContext('2d'); g.translate(sw / 2, sh / 2); g.rotate(rot * Math.PI / 180); g.drawImage(im, -im.naturalWidth / 2, -im.naturalHeight / 2);
+    const out = await new Promise(res => c.toBlob(res, 'image/jpeg', 0.9));
+    const url = URL.createObjectURL(out);
+    viewerURLs.set(key, url);
+    return url;
+  }
+  async function openViewer(id) {
+    const url = await viewerURL(id); if (!url) return;
+    const v = viewer(), img = v.querySelector('img');
+    img.classList.remove('z');
+    img.src = url;
+    v.hidden = false;
+    document.documentElement.classList.add('noscroll');
+    const sc = v.querySelector('.vscroll'); sc.scrollTop = 0; sc.scrollLeft = 0;
+  }
+  function closeViewer() {
+    const v = $('#viewer'); if (!v || v.hidden) return;
+    const img = v.querySelector('img');
+    img.classList.remove('z'); img.removeAttribute('src');
+    v.hidden = true;
+    document.documentElement.classList.remove('noscroll');
+  }
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeViewer(); });
   function refreshPreviews() {
     for (const el of document.querySelectorAll('[data-preview]')) {
       const key = el.dataset.preview;
@@ -382,6 +432,8 @@
 
   /* ------------------------------------------------ события */
   document.addEventListener('click', e => {
+    const ph = e.target.closest && e.target.closest('img[data-photo]');
+    if (ph) { openViewer(ph.dataset.photo); return; }
     const b = e.target.closest('[data-act]'); if (!b) return;
     const act = b.dataset.act, path = b.dataset.path, val = b.dataset.val;
     switch (act) {
