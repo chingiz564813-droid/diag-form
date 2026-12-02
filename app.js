@@ -21,7 +21,7 @@
       kit: { case: true, cleankit: true }, batteries: [{ part: '', serial: '' }], charger: { on: true, part: '', serial: 'n/a' },
       acc: {}, customAcc: [], nodes: {}, extraItems: [],
       art: { ns: 150, nl: 130, tests: [blankTest(true), blankTest(false), blankTest(false)] },
-      lenses: [], worksOn: {}, customWorks: [], photoMeta: {}
+      lenses: [], worksOn: {}, worksOn2: {}, opt2: false, customWorks: [], photoMeta: {}
     };
   }
 
@@ -252,12 +252,21 @@
 
   function tabWorks() {
     const opts = E.workOptions(S);
-    let h = `<section class="panel"><h2>Заключение</h2><p class="hint">Порядок фиксированный, как в эталоне. Работы, подставленные по отмеченным повреждениям, помечены — галочку можно снять.</p><div class="checks works">`;
-    opts.forEach((w, i) => {
+    const box = (w, group, i) => {
       const on = E.workChecked(S, w);
-      h += `<label class="check" for="f-work-${i}"><input type="checkbox" id="f-work-${i}" data-work="${esc(w.t)}" ${on ? 'checked' : ''}><span>${esc(w.t)}${w.byDamage ? '<i class="auto">по повреждению</i>' : ''}</span></label>`;
-    });
-    h += `</div><h3 class="sub">Свои работы</h3>`;
+      return `<label class="check" for="f-work-${group}-${i}"><input type="checkbox" id="f-work-${group}-${i}" data-work="${esc(w.t)}"${group === 2 ? ' data-group="2"' : ''} ${on ? 'checked' : ''}><span>${esc(w.t)}${w.byDamage ? '<i class="auto">по повреждению</i>' : ''}</span></label>`;
+    };
+    let h = `<section class="panel"><h2>Заключение</h2>
+      <p class="hint">Обычно отчёт без Опций. «Опция 2» нужна, когда вместо ремонта предлагается полная замена зонда: тогда работы станут двумя группами.</p>
+      <label class="check" for="f-opt2"><input type="checkbox" id="f-opt2" data-bind="opt2" ${S.opt2 ? 'checked' : ''}><span>Опция 2 — полная замена зонда</span></label>
+      <p class="hint">Порядок фиксированный, как в эталоне. Работы, подставленные по отмеченным повреждениям, помечены — галочку можно снять.</p>`;
+    h += S.opt2 ? `<h3 class="sub">Опция 1 — ремонт</h3>` : '';
+    h += `<div class="checks works">${opts.filter(w => w.group !== 2).map((w, i) => box(w, 1, i)).join('')}</div>`;
+    if (S.opt2) {
+      const g2 = opts.filter(w => w.group === 2);
+      h += `<h3 class="sub">Опция 2 — полная замена зонда</h3><div class="checks works">${g2.map((w, i) => box(w, 2, i)).join('')}</div>`;
+    }
+    h += `<h3 class="sub">Свои работы</h3>`;
     (S.customWorks || []).forEach((w, i) => { h += `<div class="inline">${input(`customWorks.${i}`, 'Работа')}<button type="button" class="link" data-act="delwork" data-i="${i}">Убрать</button></div>`; });
     return h + `<button type="button" class="btn ghost" data-act="addwork">＋ Своя работа</button></section>`;
   }
@@ -271,7 +280,8 @@
       <div class="tablewrap"><table class="kit"><tr><th></th><th>Unit</th><th>Part number</th><th>Serial number</th></tr>${rep.kit.map((k, i) => `<tr><td>${i + 1}</td><td>${esc(k[0])}</td><td>${esc(k[1])}</td><td>${esc(k[2])}</td></tr>`).join('')}</table></div>
       <p>${esc(rep.intro)}</p><ol>${rep.items.map(t => `<li>${esc(t)}</li>`).join('')}<li>${esc(rep.artIntro)} <i>(таблица углов)</i></li></ol>
       <p class="b">Оптические объективы 6.1 мм:</p><ol>${rep.lenses.map(ps => `<li>${ps.map(esc).join('<br>')}</li>`).join('')}</ol>
-      <p class="c b">ЗАКЛЮЧЕНИЕ</p><ol>${rep.works.map(t => `<li>${esc(t)}</li>`).join('')}</ol>
+      <p class="c b">ЗАКЛЮЧЕНИЕ</p>${rep.opt2 ? '<p class="b">Опция – 1</p>' : ''}<ol>${rep.works.map(t => `<li>${esc(t)}</li>`).join('')}</ol>
+      ${rep.opt2 ? `<p class="b">Опция – 2</p><ol>${rep.works2.map(t => `<li>${esc(t)}</li>`).join('')}</ol>` : ''}
       <p class="b">Фотографии: ${rep.photos.length}</p></div>
       <p class="fname">Файл: <code>${esc(rep.filename)}</code></p>
       <div class="actions"><button type="button" class="btn primary" data-act="download">Скачать Word</button></div>
@@ -485,7 +495,7 @@
     const el = e.target;
     if (el.id === 'f-lens-pick' && el.value) { S.lenses.push({ kind: 'lens', part: el.value, code: '', flags: {} }); save(); render(); return; }
     if (el.dataset.acc) { S.acc[el.dataset.acc] = el.checked; save(); render(); return; }
-    if (el.dataset.work) { S.worksOn[el.dataset.work] = el.checked; save(); return; }
+    if (el.dataset.work) { const map = el.dataset.group === '2' ? 'worksOn2' : 'worksOn'; (S[map] || (S[map] = {}))[el.dataset.work] = el.checked; save(); return; }
     if (el.dataset.bind && el.type === 'checkbox') { setPath(el.dataset.bind, el.checked); save(); render(); return; }
     if (el.dataset.bind && (el.type === 'date' || el.tagName === 'SELECT')) { save(); render(); }
     else if (el.dataset.bind && /^(unit|probe|batteries|charger|customAcc|lenses\.\d+\.(sn|code))/.test(el.dataset.bind)) { render(); }

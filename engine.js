@@ -178,16 +178,18 @@
 
     // заключение
     const hasLenses = (s.lenses || []).some(l => !l.kind || l.kind === 'lens');
-    const works = [];
+    const works = [], works2 = [];
     for (const w of workOptions(s)) {
-      if (workChecked(s, w)) works.push(w.t);
+      if (!workChecked(s, w)) continue;
+      (w.group === 2 ? works2 : works).push(w.t);
     }
     for (const c of s.customWorks || []) if (trim(c)) works.push(endDot(trim(c)));
     if (!works.length) warnings.push('Заключение пустое.');
+    if (s.opt2 && !works2.length) warnings.push('Включена Опция 2, но в ней нет ни одной работы.');
 
     const unit = { part: trim(u.part), serial: trim(u.serial) };
     return { date: ddmmyyyy(s.date), dateIso: s.date, unit, kit, intro, items, artIntro, ns, nl, tests,
-             lensSize: '6.1', lenses, works, photos, star, hasLenses, warnings,
+             lensSize: '6.1', lenses, works, works2, opt2: !!s.opt2, photos, star, hasLenses, warnings,
              filename: fileName(s) };
   }
 
@@ -241,9 +243,11 @@
     return out;
   }
 
-  /* Все работы, которые можно отметить: библиотека + по объективам, VER2600E и аккумуляторам. */
+  /* Все работы, которые можно отметить. group 1 — «Опция 1» (ремонт), group 2 — «Опция 2»
+     (полная замена зонда). Без Опции 2 в отчёт идёт одна группа. */
   function workOptions(s) {
     const hasLenses = (s.lenses || []).some(l => !l.kind || l.kind === 'lens');
+    const opt2 = !!s.opt2;
     const auto = linkedWorks(s);
     const art = s.art || {};
     const t0 = (art.tests || [])[0] || {};
@@ -251,28 +255,47 @@
     if ((t0.straight || []).some(v => angleRed(v, ns)) || (t0.loop || []).some(v => angleRed(v, nl))) {
       auto.add('Механическая и программная настройка углов артикуляции дистальной части зонда.');
     }
-    const out = LIB.works.map(w => ({
-      t: w.t,
-      def: !!w.always || (!!w.ifLenses && hasLenses) || auto.has(w.t),
-      byDamage: auto.has(w.t) && !w.always,
-      hidden: w.ifLenses && !hasLenses
-    }));
+    const out = LIB.works.map(w => {
+      const hit = auto.has(w.t);
+      return {
+        t: w.t, group: 1,
+        def: !!w.always || (!!w.ifLenses && hasLenses) || hit,
+        byDamage: hit && !w.always,
+        hidden: !!(w.ifLenses && !hasLenses)
+      };
+    });
     for (const l of s.lenses || []) {
-      if (l.kind === 'ver') out.push({ t: `VER2600E_${trim(l.sn)} (проверочный блок) – поверка блока.`, def: false });
+      if (l.kind === 'ver') out.push({ t: `VER2600E_${trim(l.sn)} (проверочный блок) – поверка блока.`, group: 1, def: false });
       else if (!l.kind || l.kind === 'lens') {
         const c = lensCatalog(s).find(x => x.part === l.part) || {};
         const t = c.guard ? `Замена ${l.part} защитного наконечника (Head guard).` : `Замена ${lensName(s, l)}.`;
-        out.push({ t, def: auto.has(t), byDamage: auto.has(t) });
-        if (c.measure && c.measure !== 'Теневое') out.push({ t: `${lensName(s, l)} – калибровка.`, def: false });
+        out.push({ t, group: 1, def: auto.has(t), byDamage: auto.has(t) });
+        if (c.measure && c.measure !== 'Теневое') out.push({ t: `${lensName(s, l)} – калибровка.`, group: 1, def: false });
       }
     }
     (s.batteries || []).forEach(b => {
       const t = `Замена ${[trim(b.part), trim(b.serial)].filter(Boolean).join(' ')}.`;
-      out.push({ t, def: auto.has(t), byDamage: auto.has(t) });
+      out.push({ t, group: 1, def: auto.has(t), byDamage: auto.has(t) });
     });
+    if (opt2) {
+      for (const w of LIB.option2) {
+        const hidden = !!(w.ifLenses && !hasLenses);
+        out.push({ t: w.t, group: 2, def: !hidden, hidden });
+      }
+      for (const l of s.lenses || []) {
+        if (l.kind === 'ver') { out.push({ t: `VER2600E_${trim(l.sn)} (проверочный блок) – поверка блока.`, group: 2, def: false }); continue; }
+        if (l.kind === 'case') continue;
+        const c = lensCatalog(s).find(x => x.part === l.part) || {};
+        out.push({ t: c.guard ? `Замена ${l.part} защитного наконечника (Head guard).` : `Замена ${lensName(s, l)}.`, group: 2, def: false });
+        if (c.measure && c.measure !== 'Теневое') out.push({ t: `${lensName(s, l)} – калибровка.`, group: 2, def: false });
+      }
+    }
     return out.filter(w => !w.hidden);
   }
-  function workChecked(s, w) { const o = s.worksOn || {}; return w.t in o ? !!o[w.t] : w.def; }
+  function workChecked(s, w) {
+    const o = (w.group === 2 ? s.worksOn2 : s.worksOn) || {};
+    return w.t in o ? !!o[w.t] : w.def;
+  }
 
   function fileName(s) {
     const u = s.unit || {};
@@ -322,6 +345,16 @@
       r.appendChild(t);
     });
     return r;
+  }
+
+  /* Оформление первого рана с непустым текстом: в строке «ЗАКЛЮЧЕНИЕ» жирный ран
+     идёт вторым, после пустого, поэтому брать «первый ран» нельзя. */
+  function paraRPr(doc, p) {
+    const runs = kids(p, 'r');
+    const withText = runs.find(r => kids(r, 't').some(t => t.textContent.trim()));
+    const pick = withText || runs.find(r => kid(r, 't'));
+    const pr = pick && kid(pick, 'rPr');
+    return pr ? pr.cloneNode(true) : runProps(doc, p);
   }
 
   function setCell(doc, tc, paras, color) {
@@ -467,11 +500,35 @@
     for (const p of after) { body.insertBefore(p, anchor.nextSibling); anchor = p; }
 
     // таблица 2
+    /* Заголовок заключения. Без Опции 2 — одна строка «ЗАКЛЮЧЕНИЕ». С Опцией 2 —
+       «ЗАКЛЮЧЕНИЕ» + «Опция – 1» в той же строке, работы, пустая строка, «Опция – 2», работы. */
+    const setParaText = (p, text) => {
+      const rpr = paraRPr(doc, p);
+      for (const c of Array.from(p.childNodes)) if (!(c.nodeType === 1 && c.localName === 'pPr')) p.removeChild(c);
+      if (text) p.appendChild(makeRun(doc, text, rpr));
+    };
+    const leftAlign = p => { const pr = kid(p, 'pPr'); const jc = pr && kid(pr, 'jc'); if (jc) pr.removeChild(jc); };
+    const headerRow = lines => {
+      const tr = clone(r2[10]); const tc = cells(tr)[0];
+      const proto = kids(tc, 'p')[0];
+      setParaText(proto, lines[0]);
+      for (const txt of lines.slice(1)) { const p = clone(proto); setParaText(p, txt); tc.appendChild(p); }
+      for (const p of kids(tc, 'p')) {
+        const txt = Array.from(p.getElementsByTagNameNS(W, 't')).map(t => t.textContent).join('');
+        if (txt.startsWith('Опция')) leftAlign(p);
+      }
+      return tr;
+    };
     const n2 = [];
     const h = clone(r2[0]); setCell(doc, cells(h)[0], `Оптические объективы ${rep.lensSize} мм:`); n2.push(h);
     rep.lenses.forEach((ps, i) => n2.push(row(r2[1], String(i + 1), ps)));
-    n2.push(clone(r2[8]), clone(r2[8]), clone(r2[10]));
+    n2.push(clone(r2[8]), clone(r2[8]));
+    n2.push(headerRow(rep.opt2 ? ['ЗАКЛЮЧЕНИЕ', 'Опция – 1'] : ['ЗАКЛЮЧЕНИЕ']));
     rep.works.forEach((w, i) => n2.push(row(r2[11], String(i + 1), w)));
+    if (rep.opt2) {
+      n2.push(clone(r2[8]), headerRow(['Опция – 2']));
+      rep.works2.forEach((w, i) => n2.push(row(r2[11], String(i + 1), w)));
+    }
     r2.forEach(tr => t2.removeChild(tr));
     n2.forEach(tr => t2.appendChild(tr));
 
